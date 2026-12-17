@@ -1,0 +1,23 @@
+{
+  "about": "Expected Gradle or Maven tests that have been renamed or removed.",
+  "mutations": [
+    {
+      "name": "a removed JUnit test is not reported as stale",
+      "file": "src/seeitfail/check.py",
+      "old": "        + runners.junit_stale_names(mutation, root)\n",
+      "new": "",
+      "cmd": [
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "tests/test_check.py::test_check_finds_a_gradle_test_missing_from_its_class"
+      ],
+      "expect": [
+        "FAILED tests/test_check.py::test_check_finds_a_gradle_test_missing_from_its_class"
+      ]
+    }
+  ]
+}

@@ -349,6 +349,94 @@ def go_stale_names(mutation: Mutation, root: pathlib.Path) -> list[str]:
     return problems
 
 
+_JUNIT_CLASS = re.compile(r"\bclass\s+(\w+)\b([^{]*)\{")
+_JUNIT_TEST = r"@(?:\w+\.)*Test\b"
+_JUNIT_METHOD = re.compile(
+    _JUNIT_TEST + r"\s*(?:\([^()]*\)\s*)?(?:\w+\s+)*(?:void|fun)\s+(\w+|`[^`\n]+`)\s*\("
+)
+_JUNIT_NON_CODE = re.compile(
+    r'''//[^\n]*|/\*.*?\*/|'(?:\\.|[^'\\\n])'|""".*?"""|"(?:\\.|[^"\\])*"''', re.S
+)
+
+
+def junit_stale_names(mutation: Mutation, root: pathlib.Path) -> list[str]:
+    """Gradle and Maven expectations that no local Java or Kotlin test can meet."""
+    runner = kind(mutation.cmd)
+    if runner not in (GRADLE, MAVEN) or not mutation.expect:
+        return []
+    found = words(mutation.cmd)
+    selected = [word.removeprefix("-Dtest=") for word in found if word.startswith("-Dtest=")]
+    if len(selected) > 1 or (selected and not re.fullmatch(r"\w+(?:\.\w+)*", selected[0])):
+        return []  # Surefire also accepts patterns, lists and method selectors.
+
+    expected = []
+    for text in mutation.expect:
+        if runner == GRADLE:
+            owner, _, name = text.partition(" > ")
+            if not re.fullmatch(r"\w+(?:\.\w+)*", owner):
+                continue
+        else:
+            owner, name = (selected[0] if selected else ""), text
+        name = name.removesuffix("()")
+        # A bare Maven expect may also be part of an assertion message.
+        if runner == MAVEN and " " in name and not text.endswith("()"):
+            continue
+        if re.fullmatch(r"[^\W\d]\w*(?: \w+)*", name):
+            expected.append((owner.rsplit(".", 1)[-1], name))
+    if not expected:
+        return []
+
+    declared: dict[str, set[str]] = {}
+    uncertain: set[str] = set()
+    try:
+        cwd = _cwd(mutation, root, found).resolve()
+        if not cwd.is_relative_to(root.resolve()):
+            return []
+        for pattern in ("src/test/java/**/*.java", "src/test/kotlin/**/*.kt"):
+            for path in cwd.rglob(pattern):
+                if not path.resolve().is_relative_to(cwd):
+                    return []
+                stat = path.stat()
+                classes, names = _junit_names(path, stat.st_mtime_ns, stat.st_size)
+                if names is None:
+                    uncertain.update(classes)
+                else:
+                    declared.setdefault(classes[0], set()).update(names)
+    except (OSError, UnicodeError, RuntimeError):
+        return []
+    if not declared:
+        return []
+    problems = []
+    for owner, name in expected:
+        if owner in uncertain or (not owner and uncertain):
+            continue
+        known = [declared.get(owner, set())] if owner else declared.values()
+        if not any(name in names for names in known):
+            where = f" in {owner}" if owner else ""
+            problems.append(f'no test is named "{name}"{where}')
+    return problems
+
+
+@functools.cache
+def _junit_names(
+    path: pathlib.Path, _mtime: int, _size: int
+) -> tuple[list[str], frozenset[str] | None]:
+    """None means the runner may know a name the source alone cannot tell us."""
+    source = _JUNIT_NON_CODE.sub(" ", path.read_text(encoding="utf-8"))
+    classes = _JUNIT_CLASS.findall(source)
+    owners = [owner for owner, _ in classes]
+    if len(classes) != 1 or re.search(r"\b(?:extends|implements)\b|:", classes[0][1]):
+        return owners, None
+    if re.search(r"@(?:\w+\.)*(?:\w+Test|TestFactory|TestTemplate|DisplayName\w*)\b", source):
+        return owners, None
+    if re.search(r"\bimport\s+\S+\.Test\s+as\b", source):
+        return owners, None
+    matches = _JUNIT_METHOD.findall(source)
+    if len(matches) != len(re.findall(_JUNIT_TEST, source)):
+        return owners, None
+    return owners, frozenset(name.strip("`") for name in matches)
+
+
 _CARGO_FAILED_TEST = re.compile(r"^test (?P<path>\S+) \.\.\. FAILED$")
 _RUST_TEST = re.compile(
     r"^\s*#\[\s*test\s*\]\s*(?:#\[[^\]]*\]\s*)*"
