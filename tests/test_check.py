@@ -273,6 +273,26 @@ def test_junit_reads_kotlin_names_and_skips_ambiguous_cases(tmp_path):
         assert runners.junit_stale_names(unknown, tmp_path) == []
 
 
+def test_junit_reads_kotlin_beside_java_and_skips_what_it_cannot_see(tmp_path):
+    # Android keeps Kotlin tests under src/test/java.  A class found in no Java or Kotlin test may
+    # be an instrumented, Groovy or Scala one, so it is skipped rather than reported.
+    _junit_project(tmp_path)
+    android = tmp_path / "shop/src/test/java/payments/AndroidTest.kt"
+    android.write_text("class AndroidTest {\n    @Test fun works() {}\n}\n", encoding="utf-8")
+    gradle = mutation(
+        cmd="gradle test",
+        cwd="shop",
+        expect=("AndroidTest > works", "AndroidTest > gone", "RefundSpec > anything"),
+    )
+    assert runners.junit_stale_names(gradle, tmp_path) == ['no test is named "gone" in AndroidTest']
+    bare = mutation(cmd="mvn test", expect=("wasDeleted()",))
+    assert runners.junit_stale_names(bare, tmp_path) == ['no test is named "wasDeleted"']
+    spock = tmp_path / "shop/src/test/groovy/RefundSpec.groovy"
+    spock.parent.mkdir(parents=True)
+    spock.write_text("class RefundSpec {}\n", encoding="utf-8")
+    assert runners.junit_stale_names(bare, tmp_path) == []
+
+
 def _cargo(*expect: str):
     return mutation(
         "cargo",

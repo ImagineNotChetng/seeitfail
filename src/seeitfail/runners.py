@@ -392,7 +392,8 @@ def junit_stale_names(mutation: Mutation, root: pathlib.Path) -> list[str]:
         cwd = _cwd(mutation, root, found).resolve()
         if not cwd.is_relative_to(root.resolve()):
             return []
-        for pattern in ("src/test/java/**/*.java", "src/test/kotlin/**/*.kt"):
+        # Android keeps Kotlin tests under src/test/java, so both kinds are read in either folder.
+        for pattern in ("src/test/**/*.java", "src/test/**/*.kt"):
             for path in cwd.rglob(pattern):
                 if not path.resolve().is_relative_to(cwd):
                     return []
@@ -402,13 +403,21 @@ def junit_stale_names(mutation: Mutation, root: pathlib.Path) -> list[str]:
                     uncertain.update(classes)
                 else:
                     declared.setdefault(classes[0], set()).update(names)
+        # Tests in another language are not read, so a name without its class may be one of theirs.
+        others = any(
+            next(cwd.rglob(pattern), None)
+            for pattern in ("src/test/**/*.groovy", "src/test/**/*.scala")
+        )
     except (OSError, UnicodeError, RuntimeError):
         return []
     if not declared:
         return []
     problems = []
     for owner, name in expected:
-        if owner in uncertain or (not owner and uncertain):
+        if owner in uncertain or (not owner and (uncertain or others)):
+            continue
+        if owner and owner not in declared:
+            # Not in the Java or Kotlin tests read here: it may be an instrumented or Groovy test.
             continue
         known = [declared.get(owner, set())] if owner else declared.values()
         if not any(name in names for names in known):
